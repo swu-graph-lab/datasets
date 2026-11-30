@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import urllib.request
+import urllib.error
 
 
 def main():
@@ -40,20 +41,28 @@ def main():
                 continue
             raise RuntimeError(f'Existing file has a different checksum: {target}')
         temporary = target.with_suffix(target.suffix + '.part')
-        digest = hashlib.sha256()
-        try:
-            request = urllib.request.Request(item['download_url'], headers={'User-Agent': 'SWU-Graph-Lab-Datasets'})
-            with urllib.request.urlopen(request, timeout=60) as response, temporary.open('wb') as out:
-                while chunk := response.read(1024 * 1024):
-                    digest.update(chunk)
-                    out.write(chunk)
-            if digest.hexdigest() != item['sha256']:
-                raise RuntimeError(f'Checksum mismatch: {filename}')
-            temporary.replace(target)
-        finally:
-            if temporary.exists():
-                temporary.unlink()
-        print(f'Downloaded and verified: {target}')
+        for attempt in range(3):
+            digest = hashlib.sha256()
+            try:
+                request = urllib.request.Request(item['download_url'], headers={'User-Agent': 'SWU-Graph-Lab-Datasets'})
+                with urllib.request.urlopen(request, timeout=60) as response, temporary.open('wb') as out:
+                    while chunk := response.read(1024 * 1024):
+                        digest.update(chunk)
+                        out.write(chunk)
+                if digest.hexdigest() != item['sha256']:
+                    raise RuntimeError(f'Checksum mismatch: {filename}')
+                temporary.replace(target)
+                break
+            except (urllib.error.URLError, OSError) as error:
+                if isinstance(error, urllib.error.HTTPError) and error.code not in [408, 429, 500, 502, 503, 504]:
+                    raise
+                if attempt == 2:
+                    raise
+                print(f'Connection interrupted; retrying {filename} ({attempt + 2}/3).', flush=True)
+            finally:
+                if temporary.exists():
+                    temporary.unlink()
+        print(f'Downloaded and verified: {target}', flush=True)
 
 
 if __name__ == '__main__':
